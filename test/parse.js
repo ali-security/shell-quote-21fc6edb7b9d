@@ -42,3 +42,58 @@ test('parse shell commands', function (t) {
 
 	t.end();
 });
+
+test('parse stays linear in token count (GHSA-395f-4hp3-45gv)', function (t) {
+	// the old concat-in-reduce finalizer was O(n^2): this many tokens took
+	// ~minutes, so under the unfixed code this test hangs rather than passes
+	var n = 2e5;
+	var input = new Array(n + 1).join('x '); // avoid String#repeat for old engines
+
+	var words = parse(input);
+	t.equal(words.length, n, 'every token is returned');
+	t.equal(words[0], 'x', 'first token is correct');
+	t.equal(words[n - 1], 'x', 'last token is correct');
+
+	var withEnv = parse(input, function () { return 'v'; });
+	t.equal(withEnv.length, n, 'env-function path returns every token');
+
+	t.end();
+});
+
+test('parse does not re-copy accumulated tokens per token (GHSA-395f-4hp3-45gv)', function (t) {
+	// count the elements Array#concat copies out of its receiver: the old
+	// concat-in-reduce finalizers copied the whole accumulator once per token
+	var n = 2000;
+	var input = new Array(n + 1).join('x ');
+	var origConcat = Array.prototype.concat;
+	var copied;
+
+	function countCopies(fn) {
+		copied = 0;
+		Array.prototype.concat = function () {
+			copied += this.length;
+			return origConcat.apply(this, arguments);
+		};
+		try {
+			return fn();
+		} finally {
+			Array.prototype.concat = origConcat;
+		}
+	}
+
+	var words = countCopies(function () { return parse(input); });
+	t.equal(words.length, n, 'every token is returned');
+	t.ok(copied <= n, 'finalizer copies a linear number of elements (copied ' + copied + ')');
+
+	var withEnv = countCopies(function () { return parse(input, function () { return 'v'; }); });
+	t.equal(withEnv.length, n, 'env-function path returns every token');
+	t.ok(copied <= n, 'env-function finalizer copies a linear number of elements (copied ' + copied + ')');
+
+	var withVars = countCopies(function () {
+		return parse(new Array(n + 1).join('a$X '), function () { return { op: '|' }; });
+	});
+	t.equal(withVars.length, 2 * n, 'env-function object substitutions return every token');
+	t.ok(copied <= n, 'env-function object substitution copies a linear number of elements (copied ' + copied + ')');
+
+	t.end();
+});
